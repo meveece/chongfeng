@@ -11087,3 +11087,7 @@ html[data-theme="dark"] #hs-name-input {
     color: #eee;
 }
 
+
+.pay-sticker { margin-top: 6px; display: flex; }
+.pay-sticker img { max-width: 84px; max-height: 84px; border-radius: 10px; object-fit: cover; }
+.pay-sticker span { font-size: 22px; line-height: 1.2; }
