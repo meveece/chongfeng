@@ -160,6 +160,14 @@
         return cand[Math.floor(Math.random() * cand.length)];
     }
 
+    /* 发布时「仅指定人」下拉的梦角候选 */
+    async function fillVisToOptions() {
+        const sel = document.getElementById('mm-vis-to');
+        if (!sel) return;
+        const pool = await peerList();
+        sel.innerHTML = pool.map(p => `<option value="${esc(p.id || '')}">${esc(p.name || '?')}</option>`).join('');
+    }
+
     async function persist() {
         try {
             await localforage.setItem(storageKey(), moments);
@@ -177,6 +185,8 @@
                 moments = data.map(m => {
                     if (!m || typeof m !== 'object') return null;
                     if (!Array.isArray(m.comments)) m.comments = [];
+                    /* 老动态没有可见范围，默认公开 */
+                    if (!m.vis) m.vis = 'public';
                     /* 老动态只有 me / ta 两种身份，补上署名，别在列表里变成空白 */
                     if (!m.name) m.name = m.author === 'me' ? myLabel() : nameOf('ta');
                     if (!m.sid && m.author === 'ta') { try { m.sid = CxShared.sid(); } catch (e) { } }
@@ -220,6 +230,14 @@
                 </div>
                 <div class="mm-compose">
                     <textarea class="mm-input" id="mm-input" placeholder="此刻想说点什么…"></textarea>
+                    <div class="mm-vis-row">
+                        <select class="mm-vis-select" id="mm-vis">
+                            <option value="public">🌐 公开可见</option>
+                            <option value="only">👤 仅指定人可见</option>
+                            <option value="self">🔒 仅自己可见</option>
+                        </select>
+                        <select class="mm-vis-to" id="mm-vis-to" hidden></select>
+                    </div>
                     <div class="mm-tools">
                         <div class="mm-thumbs" id="mm-thumbs"></div>
                         <div class="mm-actions">
@@ -386,6 +404,18 @@
         inp.addEventListener('pointerdown', (e) => e.stopPropagation());
     }
 
+    /* 可见范围徽章：公开 / 仅你可见（对方发的）/ 仅某人（我发的）/ 仅自己 */
+    function visBadge(m) {
+        const vis = m.vis || 'public';
+        if (vis === 'self') return '<span class="mm-vis-tag is-self">🔒 仅自己可见</span>';
+        if (vis === 'only') {
+            if (m.author === 'ta') return '<span class="mm-vis-tag is-only">🔒 仅你可见</span>';
+            const who = (m.visTo && m.visTo.name) ? m.visTo.name : '';
+            return `<span class="mm-vis-tag is-only">👤 仅 ${esc(who)}</span>`;
+        }
+        return '<span class="mm-vis-tag is-public">🌐 公开</span>';
+    }
+
     function renderList() {
         const list = document.getElementById('mm-list');
         if (!list) return;
@@ -401,6 +431,13 @@
                 ? `<div class="mm-item-imgs">${m.images.map(src => `<img src="${esc(src)}" alt="">`).join('')}</div>`
                 : '';
             const comments = Array.isArray(m.comments) ? m.comments : [];
+            /* 仅自己可见的动态不开放留言，别人也不能评价 */
+            const locked = m.vis === 'self';
+            const commentBar = locked
+                ? `<div class="mm-comment-bar"><span class="mm-comment-locked">仅自己可见 · 不可留言</span></div>`
+                : `<div class="mm-comment-bar">
+                        <button class="mm-comment-add" data-comment="${esc(m.id)}"><i class="fas fa-comment-dots"></i> 留言</button>
+                    </div>`;
             const commentHtml = `
                 <div class="mm-comments">
                     ${comments.map(c => {
@@ -410,9 +447,7 @@
                             <b>${esc(authorName(c))}</b>${c.replyTo ? `<i class="mm-re">回复 ${esc(c.replyTo)}：</i>` : ''}<span class="mm-c-text">${esc(c.text)}</span>
                         </div>`;
                     }).join('')}
-                    <div class="mm-comment-bar">
-                        <button class="mm-comment-add" data-comment="${esc(m.id)}"><i class="fas fa-comment-dots"></i> 留言</button>
-                    </div>
+                    ${commentBar}
                 </div>`;
             return `
             <div class="mm-item" data-id="${esc(m.id)}">
@@ -420,7 +455,7 @@
                     <div class="mm-item-avatar">${avHtml}</div>
                     <div class="mm-item-meta">
                         <div class="mm-item-name">${esc(authorName(m))}</div>
-                        <div class="mm-item-time">${esc(fmtTime(m.time))}</div>
+                        <div class="mm-item-time">${esc(fmtTime(m.time))}${visBadge(m)}</div>
                     </div>
                     <button class="mm-item-del" data-del="${esc(m.id)}" title="删除"><i class="fas fa-trash-can"></i></button>
                 </div>
@@ -503,6 +538,11 @@
 
         document.getElementById('mm-send').addEventListener('click', publish);
 
+        document.getElementById('mm-vis').addEventListener('change', function () {
+            const to = document.getElementById('mm-vis-to');
+            if (to) to.hidden = this.value !== 'only';
+        });
+
         document.getElementById('mm-list').addEventListener('click', async (e) => {
             const delBtn = e.target.closest('[data-del]');
             if (delBtn) {
@@ -570,6 +610,19 @@
         const text = (input.value || '').trim();
         if (!text && !draftImages.length) return;
 
+        const visSel = document.getElementById('mm-vis');
+        const visToSel = document.getElementById('mm-vis-to');
+        let vis = visSel ? visSel.value : 'public';
+        if (['public', 'only', 'self'].indexOf(vis) < 0) vis = 'public';
+        let visTo = null;
+        if (vis === 'only') {
+            const sid = visToSel ? visToSel.value : '';
+            const opt = visToSel && sid ? visToSel.querySelector(`option[value="${esc(sid)}"]`) : null;
+            const name = opt ? opt.textContent.trim() : '';
+            if (!sid) { vis = 'public'; }
+            else { visTo = { sid, name }; }
+        }
+
         const item = {
             id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
             author: 'me',
@@ -577,6 +630,8 @@
             text,
             images: draftImages.slice(),
             comments: [],
+            vis,
+            visTo,
             time: new Date().toISOString()
         };
         moments.unshift(item);
@@ -584,6 +639,8 @@
         input.value = '';
         input.style.height = 'auto';
         draftImages = [];
+        if (visSel) visSel.value = 'public';
+        if (visToSel) { visToSel.hidden = true; }
         renderThumbs();
         renderList();
         refreshSendState();
@@ -592,8 +649,8 @@
         await persist();
         showNotification('已发布', 'success', 1600);
 
-        // 我发的动态，TA 有概率过一会儿来留言
-        if (item.author === 'me') schedulePartnerReply(item.id);
+        // 我发的动态，TA 有概率过一会儿来留言；仅自己可见的不召唤
+        if (item.author === 'me' && item.vis !== 'self') schedulePartnerReply(item.id);
     }
 
     /* ---------- 梦角自己的动静 ---------- */
@@ -644,8 +701,20 @@
         await load();
         const c = char || charOf(null);
         const text = await cardLineFor(c.id || '', 52, TA_POST_FALLBACK);
-        if (!text) return;
+        /* 梦角也会从自己相册挑张照片发圈：约四成概率带图，相册空就不带 */
+        let photo = null;
+        if (Math.random() < 0.45) {
+            try {
+                if (window.HisPhone && typeof window.HisPhone.randomPhoto === 'function') {
+                    photo = window.HisPhone.randomPhoto();
+                }
+            } catch (e) { photo = null; }
+        }
+        const photos = (photo && photo.src) ? [photo.src] : [];
+        if (!text && !photos.length) return;
         const mid = taNewId('m');
+        /* 对方发圈：大多公开，小概率仅你（我）可见 */
+        const onlyMe = Math.random() < 0.3;
         moments.unshift({
             id: mid,
             author: 'ta',
@@ -653,8 +722,10 @@
             name: c.name || '',
             avatar: c.avatar || '',
             text,
-            images: [],
+            images: photos,
             comments: [],
+            vis: onlyMe ? 'only' : 'public',
+            visTo: onlyMe ? { side: 'me', name: myLabel() } : null,
             time: new Date().toISOString()
         });
         autoPosted++;
@@ -670,6 +741,8 @@
         await load();
         const item = moments.find(m => m.id === momentId);
         if (!item) return false;
+        /* 仅自己可见的动态，别人不留言 */
+        if (item.vis === 'self') return false;
         if (!Array.isArray(item.comments)) item.comments = [];
 
         const last = lastComment(item);
@@ -736,9 +809,71 @@
 
     /* 轮次在我这儿才算有话可说：我发的帖还没人说话，或最后一句是我说的 */
     function needsReply(m) {
+        if (m.vis === 'self') return false;
         const last = lastComment(m);
         if (!last) return m.author === 'me';
         return last.author === 'me';
+    }
+
+    function notifyVisChange(name, to) {
+        try {
+            if (to === 'public') showNotification(`「${name}」把你这条朋友圈改成了公开可见`, 'success', 3000);
+            else showNotification(`「${name}」把这条朋友圈改成了仅他可见`, 'success', 3000);
+        } catch (e) { }
+    }
+
+    /* 梦角调整我发的动态可见范围：
+       1. 仅自己可见 → 有概率改成公开，或改成仅他可见；
+       2. 仅某梦角可见 → 其他梦角有概率改成仅自己可见。
+       改完即解锁留言。 */
+    async function taAdjustVis(pool) {
+        await load();
+        const chance = typeof window.prob === 'function' ? window.prob('momentsAdjustVis', 0.12) : 0.12;
+        if (Math.random() >= chance) return;
+
+        const selfCand = moments.filter(m => m.author === 'me' && m.vis === 'self');
+        const onlyCand = moments.filter(m => m.author === 'me' && m.vis === 'only' && m.visTo && m.visTo.sid);
+        if (!selfCand.length && !onlyCand.length) return;
+
+        let target = null;
+        let mode = '';
+        if (selfCand.length && (!onlyCand.length || Math.random() < 0.6)) {
+            target = selfCand[Math.floor(Math.random() * selfCand.length)];
+            mode = 'self';
+        } else if (onlyCand.length) {
+            target = onlyCand[Math.floor(Math.random() * onlyCand.length)];
+            mode = 'only';
+        }
+        if (!target) return;
+
+        if (mode === 'self') {
+            let c = otherChar(pool, []) || charOf(target);
+            if (!c) return;
+            if (!c.id) { try { c.id = CxShared.sid(); } catch (e) { } }
+            if (!c.id) return;
+            const goPublic = Math.random() < 0.5;
+            if (goPublic) {
+                target.vis = 'public';
+                target.visTo = null;
+                notifyVisChange(c.name || '', 'public');
+            } else {
+                target.vis = 'only';
+                target.visTo = { sid: c.id, name: c.name || '' };
+                notifyVisChange(c.name || '', 'only');
+            }
+        } else {
+            const curSid = target.visTo.sid;
+            const others = (pool || []).filter(p => p && p.id && p.id !== curSid);
+            if (!others.length) return;
+            const c = others[Math.floor(Math.random() * others.length)];
+            target.visTo = { sid: c.id, name: c.name || '' };
+            notifyVisChange(c.name || '', 'only');
+        }
+
+        await persist();
+        repaintIfOpen();
+        /* 解锁后若轮次在我这儿，安排一次留言 */
+        if (needsReply(target)) schedulePartnerReply(target.id);
     }
 
     async function aiTick() {
@@ -765,6 +900,8 @@
             const c = speakers[Math.floor(Math.random() * speakers.length)];
             taComment(pick.id, c).catch(() => { });
         }
+        // 三、梦角有概率调整我动态的可见范围（仅自己 → 公开/仅他；仅某梦角 → 换别的梦角）
+        taAdjustVis(pool).catch(() => { });
     }
 
     function startAi() {
@@ -784,6 +921,7 @@
         bindCover();
         /* 先把所有梦角的名字和头像拿回来，列表里才认得出是谁发的 */
         try { if (window.CxShared) await CxShared.peers(); } catch (e) { }
+        await fillVisToOptions();
         await load();
         paintCover();
         renderList();
@@ -828,6 +966,7 @@
         refresh: () => { paintCover(); renderList(); },
         taPost,
         taComment,
+        taAdjustVis,
         startAi
     };
 })();
